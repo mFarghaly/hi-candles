@@ -1,0 +1,48 @@
+syntax = "proto3";
+
+package candles.v1;
+
+option go_package = "github.com/mfarghaly/hi-candles/gen/candles/v1;candlesv1";
+
+import "google/protobuf/timestamp.proto";
+
+// CandleService provides real-time OHLC candle streaming.
+// Clients subscribe to one or more instruments and receive
+// both partial (live) and closed candle updates.
+service CandleService {
+  // Subscribe opens a server-streaming connection that pushes
+  // candle updates for the requested instruments in real time.
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+}
+
+// SubscribeRequest specifies which instruments the client wants to receive candles for.
+message SubscribeRequest {
+  // Canonical instrument identifiers, e.g. "BTC-USDT", "ETH-USDT", "SOL-USDT".
+  repeated string instruments = 1;
+}
+
+// SubscribeResponse represents a single OHLC candle snapshot.
+// Partial candles (is_closed=false) are emitted on every trade;
+// closed candles (is_closed=true) are emitted when the interval elapses.
+message SubscribeResponse {
+  // Canonical instrument identifier, e.g. "BTC-USDT".
+  string instrument = 1;
+
+  // OHLC price data.
+  double open = 2;
+  double high = 3;
+  double low = 4;
+  double close = 5;
+
+  // Total traded volume during this candle interval.
+  double volume = 6;
+
+  // Start of the candle interval.
+  google.protobuf.Timestamp open_time = 7;
+
+  // End of the candle interval (equals open_time + interval duration when closed).
+  google.protobuf.Timestamp close_time = 8;
+
+  // True when the candle interval has elapsed and no further updates will be sent for it.
+  bool is_closed = 9;
+}
