@@ -1,0 +1,18 @@
+services:
+  candles-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    ports:
+      - "50051:50051"
+    command: ["--port", "50051", "--interval", "5"]
+    restart: unless-stopped
+
+  candles-client:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    command: ["--server", "candles-server:50051", "--instruments", "BTC-USDT,ETH-USDT,SOL-USDT"]
+    depends_on:
+      - candles-server
+    restart: on-failure
