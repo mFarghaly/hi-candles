@@ -1,0 +1,235 @@
+# hi-candles
+
+Real-time OHLC candle aggregation service that connects to three major cryptocurrency exchanges (Binance, Bybit, OKX), normalises their trade streams, builds configurable-interval candles, and delivers them to clients over gRPC server-streaming.
+
+## Architecture
+
+```
+┌──────────┐  ┌──────────┐  ┌──────────┐
+│  Binance │  │  Bybit   │  │   OKX    │   Exchange WebSocket feeds
+│  Adapter |  │  Adapter |  │  Adapter │
+└────┬─────┘  └────┬─────┘  └────┬─────┘
+     │             │             │
+     └──────┬──────┴──────┬──────┘
+            │  Aggregator │              Fan-in: merge all trade channels
+            │  (fan-in)   │
+            └──────┬──────┘
+                   │
+            ┌──────┴──────┐
+            │   Candle    │              OHLC candle construction (N-second intervals)
+            │   Builder   |
+            └──────┬──────┘
+                   │
+          ┌────────┴────────┐
+          │  Subscription   │            Per-client instrument filtering + fan-out
+          │    Manager      │
+          └────────┬────────┘
+                   │
+            ┌──────┴──────┐
+            │ gRPC Server │              Server-streaming CandleService
+            └──────┬──────┘
+                   │
+        ┌──────────┼──────────┐
+        │          │          │
+    ┌───┴───┐  ┌───┴───┐  ┌───┴───┐
+    │Client │  │Client │  │Client │       Subscribe to specific instruments
+    └───────┘  └───────┘  └───────┘
+```
+
+### Design Decisions
+
+- **Domain-driven design** — core types (`Instrument`, `Trade`, `Candle`) live in `internal/domain/` with zero external dependencies, making the business logic trivially testable.
+- **Connector interface** — each exchange implements `exchange.Connector`, allowing new exchanges to be added without modifying the aggregation pipeline.
+- **Fan-in / fan-out** — the aggregator merges N trade channels into one; the subscription manager fans candles out to M clients with per-client instrument filtering.
+- **Non-blocking broadcast** — slow clients have candles dropped rather than blocking the entire pipeline. This prevents one misbehaving consumer from affecting others.
+- **Partial + closed candles** — clients receive real-time partial updates on every trade and a definitive closed candle when the interval elapses, enabling both live dashboards and historical storage.
+- **Graceful shutdown** — `signal.NotifyContext` propagates `SIGINT`/`SIGTERM` through the entire goroutine tree via `context.Context`.
+
+## Project Structure
+
+```
+.
+├── cmd/
+│   ├── server/main.go          # Candles service entrypoint
+│   └── client/main.go          # Client service entrypoint
+├── proto/candles/v1/
+│   └── candles.proto           # gRPC API contract
+├── gen/candles/v1/             # Generated protobuf + gRPC Go code
+├── internal/
+│   ├── domain/                 # Core types: Instrument, Trade, Candle
+│   ├── exchange/               # Connector interface
+│   │   ├── binance/            # Binance WebSocket connector
+│   │   ├── bybit/              # Bybit WebSocket connector
+│   │   └── okx/                # OKX WebSocket connector
+│   ├── aggregator/             # Fan-in trade merger
+│   ├── candle/                 # OHLC candle builder
+│   └── server/                 # gRPC server, subscription manager
+├── Dockerfile.server
+├── Dockerfile.client
+├── docker-compose.yml
+├── Makefile
+├── buf.yaml
+└── buf.gen.yaml
+```
+
+## Prerequisites
+
+- **Go 1.25+**
+- **Docker** and **Docker Compose** (for containerised deployment)
+- **Buf** (optional, only needed to regenerate protobuf code: `go install github.com/bufbuild/buf/cmd/buf@latest`)
+
+## Quick Start
+
+### Docker Compose (recommended)
+
+```bash
+docker compose up --build
+```
+
+This starts both services:
+
+- **candles-server** on port `50051` with a 5-second candle interval
+- **candles-client** subscribing to `BTC-USDT`, `ETH-USDT`, `SOL-USDT` and printing candles to stdout
+
+Stop with `Ctrl+C` or:
+
+```bash
+docker compose down
+```
+
+### Run Locally
+
+```bash
+# Build both binaries
+make build
+
+# Start the server (default: port 50051, 5s interval)
+./bin/candles-server --port 50051 --interval 5
+
+# In another terminal, start the client
+./bin/candles-client --server localhost:50051 --instruments BTC-USDT,ETH-USDT,SOL-USDT
+```
+
+### CLI Flags
+
+**Server (`candles-server`)**
+
+| Flag         | Default | Description                |
+| ------------ | ------- | -------------------------- |
+| `--port`     | `50051` | gRPC server listen port    |
+| `--interval` | `5`     | Candle interval in seconds |
+
+**Client (`candles-client`)**
+
+| Flag            | Default                      | Description                     |
+| --------------- | ---------------------------- | ------------------------------- |
+| `--server`      | `localhost:50051`            | gRPC server address             |
+| `--instruments` | `BTC-USDT,ETH-USDT,SOL-USDT` | Comma-separated instrument list |
+
+## Makefile Targets
+
+| Target             | Description                                |
+| ------------------ | ------------------------------------------ |
+| `make all`         | Lint, test, and build (default)            |
+| `make build`       | Build server and client binaries to `bin/` |
+| `make test`        | Run all tests with race detector           |
+| `make lint`        | Run `go vet`                               |
+| `make proto`       | Lint and regenerate protobuf code via Buf  |
+| `make docker-up`   | Build images and start via Docker Compose  |
+| `make docker-down` | Stop Docker Compose services               |
+| `make clean`       | Remove built binaries                      |
+
+## Testing
+
+The project includes unit tests and integration tests:
+
+```bash
+# Run all tests
+make test
+
+# Run with verbose output
+go test ./... -v -count=1
+
+# Run only integration tests (uses bufconn for in-process gRPC)
+go test ./internal/server/ -v -run TestIntegration
+```
+
+### Test Coverage
+
+| Package                         | What is tested                                                           |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| `internal/domain`               | Instrument parsing/validation, Candle OHLC logic                         |
+| `internal/exchange/binance`     | URL building, symbol conversion, message parsing                         |
+| `internal/exchange/bybit`       | Subscription args, symbol conversion, message parsing                    |
+| `internal/exchange/okx`         | Subscription args, message parsing, timestamp handling                   |
+| `internal/aggregator`           | Fan-in merge, channel closure, context cancellation                      |
+| `internal/candle`               | Partial/closed emission, multiple instruments, empty intervals           |
+| `internal/server`               | Subscription filtering, fan-out, gRPC proto conversion                   |
+| `internal/server` (integration) | End-to-end gRPC via bufconn: subscribe, filter, disconnect, multi-client |
+
+## gRPC API
+
+Defined in `proto/candles/v1/candles.proto`:
+
+```protobuf
+service CandleService {
+  rpc Subscribe(SubscribeRequest) returns (stream SubscribeResponse);
+}
+```
+
+**Request** — list of canonical instrument identifiers:
+
+```json
+{ "instruments": ["BTC-USDT", "ETH-USDT"] }
+```
+
+**Response stream** — OHLCV candle snapshots:
+
+```json
+{
+  "instrument": "BTC-USDT",
+  "open": 67432.5,
+  "high": 67500.0,
+  "low": 67400.1,
+  "close": 67489.3,
+  "volume": 12.345678,
+  "open_time": "2026-02-17T12:00:00Z",
+  "close_time": "2026-02-17T12:00:05Z",
+  "is_closed": true
+}
+```
+
+- `is_closed=false` — partial candle, updated on every trade
+- `is_closed=true` — finalised candle, interval has elapsed
+
+## Supported Instruments
+
+| Instrument | Binance Symbol | Bybit Symbol | OKX Symbol |
+| ---------- | -------------- | ------------ | ---------- |
+| `BTC-USDT` | `btcusdt`      | `BTCUSDT`    | `BTC-USDT` |
+| `ETH-USDT` | `ethusdt`      | `ETHUSDT`    | `ETH-USDT` |
+| `SOL-USDT` | `solusdt`      | `SOLUSDT`    | `SOL-USDT` |
+
+## Exchange Connector Details
+
+All connectors implement the `exchange.Connector` interface and share common traits:
+
+- **Automatic reconnection** with exponential backoff on connection failures or mid-stream disconnects
+- **Trade normalisation** into a canonical `domain.Trade` struct
+- **WebSocket keep-alive** via ping/pong mechanisms (varies per exchange)
+- **Context-aware shutdown** for clean resource release
+
+| Exchange | WebSocket Endpoint                               | Keep-alive Strategy                         |
+| -------- | ------------------------------------------------ | ------------------------------------------- |
+| Binance  | `wss://stream.binance.com:9443/stream?streams=…` | Client-side WebSocket pings every 30s       |
+| Bybit    | `wss://stream.bybit.com/v5/public/spot`          | Application-level `{"op":"ping"}` every 20s |
+| OKX      | `wss://ws.okx.com:8443/ws/v5/public`             | Server-initiated pings; client sends pongs  |
+
+## Docker
+
+Both images use multi-stage builds:
+
+1. **Build stage** — `golang:1.25-alpine`
+2. **Runtime stage** — `gcr.io/distroless/static-debian12` (minimal, no shell, ~2 MB base)
+
+Binaries are statically compiled with `CGO_ENABLED=0` and stripped with `-ldflags="-s -w"`.
