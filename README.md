@@ -233,3 +233,16 @@ Both images use multi-stage builds:
 2. **Runtime stage** — `gcr.io/distroless/static-debian12` (minimal, no shell, ~2 MB base)
 
 Binaries are statically compiled with `CGO_ENABLED=0` and stripped with `-ldflags="-s -w"`.
+
+## Potential Enhancements
+
+- [ ] Benchmark testing
+- [ ] TLS support to grpc server
+- [ ] grpc interceptors: recovery, logging and request ID
+- [ ] Prometheus metrics endpoint
+- [ ] Graceful drain for the subscription manager
+- [ ] Structured error types
+- [ ] go:generate directive for protobuf
+- [ ] Health & Readiness probe for k8s
+- [ ] Kubernetes manifests
+- [ ] Github actions CI pipeline
