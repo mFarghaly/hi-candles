@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"flag"
 	"fmt"
 	"io"
@@ -13,27 +15,32 @@ import (
 
 	candlesv1 "github.com/mfarghaly/hi-candles/gen/candles/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 )
 
 func main() {
 	var (
-		serverAddr  string
-		instruments string
+		serverAddr    string
+		instruments   string
+		tlsCA         string
+		tlsSkipVerify bool
 	)
 	flag.StringVar(&serverAddr, "server", "localhost:50051", "candles gRPC server address")
 	flag.StringVar(&instruments, "instruments", "BTC-USDT,ETH-USDT,SOL-USDT", "comma-separated instrument list")
+	flag.StringVar(&tlsCA, "tls-ca", "", "path to CA certificate for server verification (enables TLS)")
+	flag.BoolVar(&tlsSkipVerify, "tls-skip-verify", false, "skip TLS certificate verification (for development only)")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	if err := run(logger, serverAddr, instruments); err != nil {
+	if err := run(logger, serverAddr, instruments, tlsCA, tlsSkipVerify); err != nil {
 		logger.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger, serverAddr, instruments string) error {
+func run(logger *slog.Logger, serverAddr, instruments, tlsCA string, tlsSkipVerify bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -47,8 +54,13 @@ func run(logger *slog.Logger, serverAddr, instruments string) error {
 		"instruments", instList,
 	)
 
+	transportCreds, err := buildTransportCredentials(logger, tlsCA, tlsSkipVerify)
+	if err != nil {
+		return err
+	}
+
 	conn, err := grpc.NewClient(serverAddr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(transportCreds),
 	)
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
@@ -110,4 +122,35 @@ func printCandle(c *candlesv1.SubscribeResponse) {
 		c.Close,
 		c.Volume,
 	)
+}
+
+func buildTransportCredentials(logger *slog.Logger, caFile string, skipVerify bool) (credentials.TransportCredentials, error) {
+	if caFile == "" && !skipVerify {
+		logger.Warn("TLS disabled, using insecure connection")
+		return insecure.NewCredentials(), nil
+	}
+
+	tlsCfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+	}
+
+	if skipVerify {
+		logger.Warn("TLS certificate verification disabled")
+		tlsCfg.InsecureSkipVerify = true
+	}
+
+	if caFile != "" {
+		caPEM, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("read CA certificate: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caPEM) {
+			return nil, fmt.Errorf("failed to parse CA certificate %q", caFile)
+		}
+		tlsCfg.RootCAs = pool
+		logger.Info("TLS enabled", "ca", caFile)
+	}
+
+	return credentials.NewTLS(tlsCfg), nil
 }

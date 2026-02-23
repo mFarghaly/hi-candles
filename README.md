@@ -44,6 +44,7 @@ Real-time OHLC candle aggregation service that connects to three major cryptocur
 - **Non-blocking broadcast** — slow clients have candles dropped rather than blocking the entire pipeline. This prevents one misbehaving consumer from affecting others.
 - **Partial + closed candles** — clients receive real-time partial updates on every trade and a definitive closed candle when the interval elapses, enabling both live dashboards and historical storage.
 - **Graceful shutdown** — `signal.NotifyContext` propagates `SIGINT`/`SIGTERM` through the entire goroutine tree via `context.Context`.
+- **Optional TLS** — the gRPC server accepts `--tls-cert` and `--tls-key` flags for encrypted transport (TLS 1.2+), falling back to insecure mode when omitted.
 
 ## Project Structure
 
@@ -114,17 +115,21 @@ make build
 
 **Server (`candles-server`)**
 
-| Flag         | Default | Description                |
-| ------------ | ------- | -------------------------- |
-| `--port`     | `50051` | gRPC server listen port    |
-| `--interval` | `5`     | Candle interval in seconds |
+| Flag         | Default | Description                                                  |
+| ------------ | ------- | ------------------------------------------------------------ |
+| `--port`     | `50051` | gRPC server listen port                                      |
+| `--interval` | `5`     | Candle interval in seconds                                   |
+| `--tls-cert` |         | Path to TLS certificate file (enables TLS with `--tls-key`)  |
+| `--tls-key`  |         | Path to TLS private key file (enables TLS with `--tls-cert`) |
 
 **Client (`candles-client`)**
 
-| Flag            | Default                      | Description                     |
-| --------------- | ---------------------------- | ------------------------------- |
-| `--server`      | `localhost:50051`            | gRPC server address             |
-| `--instruments` | `BTC-USDT,ETH-USDT,SOL-USDT` | Comma-separated instrument list |
+| Flag                | Default                      | Description                                                  |
+| ------------------- | ---------------------------- | ------------------------------------------------------------ |
+| `--server`          | `localhost:50051`            | gRPC server address                                          |
+| `--instruments`     | `BTC-USDT,ETH-USDT,SOL-USDT` | Comma-separated instrument list                              |
+| `--tls-ca`          |                              | Path to CA certificate for server verification (enables TLS) |
+| `--tls-skip-verify` | `false`                      | Skip TLS certificate verification (development only)         |
 
 ## Makefile Targets
 
@@ -202,6 +207,51 @@ service CandleService {
 - `is_closed=false` — partial candle, updated on every trade
 - `is_closed=true` — finalised candle, interval has elapsed
 
+## TLS
+
+The gRPC server supports optional TLS encryption. When no TLS flags are provided, both server and client default to insecure (plaintext) connections.
+
+### Generate Self-Signed Certificates (development)
+
+```bash
+# Generate a CA key and certificate
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+  -keyout ca-key.pem -out ca-cert.pem -days 365 -nodes \
+  -subj "/CN=hi-candles-ca"
+
+# Generate a server key and certificate signing request
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+  -keyout server-key.pem -out server-req.pem -nodes \
+  -subj "/CN=localhost"
+
+# Sign the server certificate with the CA (include localhost SAN)
+openssl x509 -req -in server-req.pem -CA ca-cert.pem -CAkey ca-key.pem \
+  -CAcreateserial -out server-cert.pem -days 365 \
+  -extfile <(printf "subjectAltName=DNS:localhost,IP:127.0.0.1")
+
+# Clean up the signing request
+rm server-req.pem
+```
+
+### Run with TLS
+
+```bash
+# Start the server with TLS
+./bin/candles-server --tls-cert server-cert.pem --tls-key server-key.pem
+
+# Connect the client using the CA certificate
+./bin/candles-client --server localhost:50051 --tls-ca ca-cert.pem
+
+# Or skip verification for quick testing (not recommended for production)
+./bin/candles-client --server localhost:50051 --tls-skip-verify
+```
+
+### Behaviour
+
+- **Both `--tls-cert` and `--tls-key` required** — the server returns an error if only one is provided.
+- **Minimum TLS 1.2** — enforced on both server and client.
+- **Insecure fallback** — when no TLS flags are set, the server logs a warning and runs without encryption, matching the default behaviour of most gRPC servers.
+
 ## Supported Instruments
 
 | Instrument | Binance Symbol | Bybit Symbol | OKX Symbol |
@@ -237,7 +287,7 @@ Binaries are statically compiled with `CGO_ENABLED=0` and stripped with `-ldflag
 ## Potential Enhancements
 
 - [ ] Benchmark testing
-- [ ] TLS support to grpc server
+- [x] TLS support to grpc server
 - [ ] grpc interceptors: recovery, logging and request ID
 - [ ] Prometheus metrics endpoint
 - [ ] Graceful drain for the subscription manager
