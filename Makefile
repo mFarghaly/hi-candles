@@ -1,4 +1,4 @@
-.PHONY: all build test lint proto clean docker-build docker-up docker-down
+.PHONY: all build test bench lint proto clean docker-build docker-up docker-down
 
 BIN_DIR   := bin
 SERVER    := $(BIN_DIR)/candles-server
@@ -23,6 +23,9 @@ proto:
 
 test:
 	go test ./... -count=1 -race
+
+bench:
+	go test ./... -bench=. -benchmem -count=3 -run=^$
 
 lint:
 	go vet ./...

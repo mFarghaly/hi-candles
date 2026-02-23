@@ -133,20 +133,21 @@ make build
 
 ## Makefile Targets
 
-| Target             | Description                                |
-| ------------------ | ------------------------------------------ |
-| `make all`         | Lint, test, and build (default)            |
-| `make build`       | Build server and client binaries to `bin/` |
-| `make test`        | Run all tests with race detector           |
-| `make lint`        | Run `go vet`                               |
-| `make proto`       | Lint and regenerate protobuf code via Buf  |
-| `make docker-up`   | Build images and start via Docker Compose  |
-| `make docker-down` | Stop Docker Compose services               |
-| `make clean`       | Remove built binaries                      |
+| Target             | Description                                          |
+| ------------------ | ---------------------------------------------------- |
+| `make all`         | Lint, test, and build (default)                      |
+| `make build`       | Build server and client binaries to `bin/`           |
+| `make test`        | Run all tests with race detector                     |
+| `make bench`       | Run all benchmarks (3 iterations, with memory stats) |
+| `make lint`        | Run `go vet`                                         |
+| `make proto`       | Lint and regenerate protobuf code via Buf            |
+| `make docker-up`   | Build images and start via Docker Compose            |
+| `make docker-down` | Stop Docker Compose services                         |
+| `make clean`       | Remove built binaries                                |
 
 ## Testing
 
-The project includes unit tests and integration tests:
+The project includes unit tests, integration tests, and benchmarks:
 
 ```bash
 # Run all tests
@@ -171,6 +172,36 @@ go test ./internal/server/ -v -run TestIntegration
 | `internal/candle`               | Partial/closed emission, multiple instruments, empty intervals           |
 | `internal/server`               | Subscription filtering, fan-out, gRPC proto conversion                   |
 | `internal/server` (integration) | End-to-end gRPC via bufconn: subscribe, filter, disconnect, multi-client |
+
+### 🔥 Benchmarks
+
+```bash
+# Run all benchmarks
+make bench
+
+# Run a specific benchmark
+go test ./internal/domain/ -bench=BenchmarkCandle_Apply -benchmem
+
+# Compare before/after with benchstat
+go test ./... -bench=. -benchmem -count=6 > old.txt
+# ... make changes ...
+go test ./... -bench=. -benchmem -count=6 > new.txt
+benchstat old.txt new.txt
+```
+
+| Package                     | Benchmark                          | What is measured                                         |
+| --------------------------- | ---------------------------------- | -------------------------------------------------------- |
+| `internal/domain`           | `BenchmarkCandle_Apply`            | Single OHLC trade application                            |
+| `internal/domain`           | `BenchmarkCandle_Apply_Sustained`  | 1000 consecutive trades into one candle                  |
+| `internal/domain`           | `BenchmarkParseInstrument/*`       | Symbol normalisation across formats                      |
+| `internal/exchange/binance` | `BenchmarkParseCombinedMessage`    | JSON decode + normalise for Binance combined stream      |
+| `internal/exchange/bybit`   | `BenchmarkParseMessage`            | JSON decode + normalise for Bybit trade messages         |
+| `internal/exchange/okx`     | `BenchmarkParseMessage`            | JSON decode + normalise for OKX trade messages           |
+| `internal/aggregator`       | `BenchmarkMerge/sources_*`         | Fan-in throughput with 3 and 10 source channels          |
+| `internal/candle`           | `BenchmarkBuilder/*`               | End-to-end trade → candle pipeline (1 and 3 instruments) |
+| `internal/server`           | `BenchmarkBroadcast/subscribers_*` | Fan-out throughput at 1, 10, 100, and 1000 subscribers   |
+| `internal/server`           | `BenchmarkBroadcast_Filtered`      | Broadcast with instrument filtering (3 subscribers)      |
+| `internal/server`           | `BenchmarkCandleToProto`           | Domain candle → protobuf conversion                      |
 
 ## gRPC API
 
@@ -286,7 +317,7 @@ Binaries are statically compiled with `CGO_ENABLED=0` and stripped with `-ldflag
 
 ## Potential Enhancements
 
-- [ ] Benchmark testing
+- [x] Benchmark testing
 - [x] TLS support to grpc server
 - [ ] grpc interceptors: recovery, logging and request ID
 - [ ] Prometheus metrics endpoint
